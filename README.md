@@ -1,6 +1,6 @@
 # Slew Rate
 
-A slew-rate limiter, analog-style saturation and clipper in one plug-in (VST3 for macOS and Windows, AU for macOS), built with JUCE and CMake.
+A slew-rate limiter, analog-style saturation and clipper in one plug-in for macOS (VST3 and AU), built with JUCE and CMake.
 
 ![Slew Rate](docs/screenshot.png)
 
@@ -71,9 +71,9 @@ After down-sampling, a final clamp at the base sample rate removes the small ove
 
 ## Building
 
-You need CMake 3.22 or newer, a C++17 compiler (Xcode or the Command Line Tools on macOS, Visual Studio 2022 on Windows) and Git. JUCE 8.0.15 is downloaded automatically during configure.
+You need macOS, CMake 3.22 or newer, Xcode or the Command Line Tools, and Git. JUCE 8.0.15 is downloaded automatically during configure.
 
-macOS (universal: Apple Silicon and Intel):
+The build is universal (Apple Silicon and Intel):
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
@@ -83,15 +83,7 @@ ctest --test-dir build --output-on-failure
 
 If you don't have Ninja, drop `-G Ninja`.
 
-Windows (Developer PowerShell):
-
-```powershell
-cmake -B build
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-```
-
-The plug-ins end up in `build/SlewRate_artefacts/Release/VST3/` and, on macOS, also in `build/SlewRate_artefacts/Release/AU/`. To have them copied into your system plug-in folders after each build, add `-DSLEWRATE_COPY_PLUGIN=ON` to the first command.
+The plug-ins end up in `build/SlewRate_artefacts/Release/VST3/` and `build/SlewRate_artefacts/Release/AU/`. To have them copied into your system plug-in folders after each build, add `-DSLEWRATE_COPY_PLUGIN=ON` to the first command.
 
 ### Tests
 - `SlewRateDSPTests` checks the curves and the slew limiter: the clipper never exceeds the ceiling, the curves are monotonic, quiet signals pass the slew stage, and the asymmetry goes the right way.
@@ -100,12 +92,11 @@ The plug-ins end up in `build/SlewRate_artefacts/Release/VST3/` and, on macOS, a
 
 ## Downloads (GitHub Actions)
 
-Every push to `main` builds and tests the macOS and Windows versions and runs [pluginval](https://github.com/Tracktion/pluginval) on them. Open the workflow run under **Actions** and download:
+Every push to `main` builds and tests the plug-in on macOS and runs [pluginval](https://github.com/Tracktion/pluginval) on them. Open the workflow run under **Actions** and download:
 
 - `Slew-Rate-VST3-macOS`, `Slew-Rate-AU-macOS`: unzip and copy into `~/Library/Audio/Plug-Ins/VST3` or `~/Library/Audio/Plug-Ins/Components`
-- `Slew-Rate-VST3-Windows`: copy `Slew Rate.vst3` into `C:\Program Files\Common Files\VST3`
 
-The CI builds are not signed or notarized. On macOS, clear the download quarantine once before loading them in your DAW:
+The CI builds are not signed or notarized. Clear the download quarantine once before loading them in your DAW:
 
 ```bash
 xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"Slew Rate.vst3" ~/Library/Audio/Plug-Ins/Components/"Slew Rate.component"
