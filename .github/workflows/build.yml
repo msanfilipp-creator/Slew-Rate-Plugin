@@ -15,7 +15,7 @@ jobs:
       matrix:
         include:
           - name: macOS
-            os: macos-14
+            os: macos-latest
           - name: Windows
             os: windows-latest
 
@@ -45,7 +45,7 @@ jobs:
             PLUGINVAL=pluginval.app/Contents/MacOS/pluginval
           else
             curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
-            unzip -q pluginval.zip
+            7z x -y pluginval.zip > /dev/null
             PLUGINVAL=./pluginval.exe
           fi
           "$PLUGINVAL" --strictness-level 5 --validate-in-process --skip-gui-tests --timeout-ms 300000 --validate "$VST3"
