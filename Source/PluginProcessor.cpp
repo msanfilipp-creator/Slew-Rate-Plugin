@@ -64,7 +64,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SlewRateProcessor::createPar
     pctParam (ParamIDs::hardness, "Hardness", 50.0f);
 
     // Output
-    pctParam (ParamIDs::mix, "Mix", 100.0f);
+    pctParam (ParamIDs::mix, "Colour Mix", 100.0f); // blends the colour stage only
     dbParam (ParamIDs::outGain, "Output", -24.0f, 24.0f, 0.0f, true);
 
     // Clipper (last)
@@ -142,9 +142,7 @@ void SlewRateProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     dryOs.setSize (2, maxBlock * (1 << (numOversamplingChoices - 1)), false, true, false);
     visInMid.assign ((size_t) maxBlock, 0.0f);
 
-    visSamplesPerColumn = juce::jmax (1, (int) std::round (sampleRate / 120.0));
-    visCount = 0;
-    visCol = {};
+    visOutMid.assign ((size_t) maxBlock, 0.0f);
 
     envDry = envWet = 0.0;
     agGain = 1.0;
@@ -304,7 +302,7 @@ void SlewRateProcessor::processChunk (float* const* channels, int numCh, int n)
             const float x = dryOs.getSample (ch, i);
             float w = x * drive;
             w = slew[(size_t) ch].process (w, sp);
-            w = sr::colour (w, cc);
+            w += mix * (sr::colour (w, cc) - w); // Colour Mix: blends colour with the slewed signal
             w = dcBlock[(size_t) ch].process (w);
             wet[ch] = w;
             pDry += (double) x * x;
@@ -320,12 +318,12 @@ void SlewRateProcessor::processChunk (float* const* channels, int numCh, int n)
                                      : agGain;
         agGain += agGainCoeff * (target - agGain);
 
-        // ---- mix -> output gain -> clip drive -> clipper (last) -> delta / bypass
+        // ---- output gain -> clip drive -> clipper (last) -> delta / bypass
         for (int ch = 0; ch < numCh; ++ch)
         {
             const float x = dryOs.getSample (ch, i);
             const float w = wet[ch] * (float) agGain;
-            const float m = (x + mix * (w - x)) * outG * clipG;
+            const float m = w * outG * clipG;
             const float c = sr::clipper (m, ceil, soft);
 
             const float a = std::abs (m);
@@ -351,32 +349,19 @@ void SlewRateProcessor::processChunk (float* const* channels, int numCh, int n)
     autoGainLin.store ((float) agGain);
 
     // ---- output metering and display capture
-    float outPk = 0.0f;
+    float outPkL = 0.0f, outPkR = 0.0f;
     for (int i = 0; i < n; ++i)
     {
         const float l = channels[0][i];
         const float r = numCh > 1 ? channels[1][i] : l;
-        outPk = juce::jmax (outPk, std::abs (l), std::abs (r));
+        outPkL = juce::jmax (outPkL, std::abs (l));
+        outPkR = juce::jmax (outPkR, std::abs (r));
 
-        const float in  = visInMid[(size_t) i];
-        const float out = 0.5f * (l + r);
-        if (visCount == 0)
-            visCol = { in, in, out, out };
-        else
-        {
-            visCol.inMin  = juce::jmin (visCol.inMin, in);
-            visCol.inMax  = juce::jmax (visCol.inMax, in);
-            visCol.outMin = juce::jmin (visCol.outMin, out);
-            visCol.outMax = juce::jmax (visCol.outMax, out);
-        }
-
-        if (++visCount >= visSamplesPerColumn)
-        {
-            visFifo.push (visCol);
-            visCount = 0;
-        }
+        visOutMid[(size_t) i] = 0.5f * (l + r);
     }
-    outPeak.store (juce::jmax (outPeak.load(), outPk));
+    visFifo.push (visInMid.data(), visOutMid.data(), n);
+    outPeakL.store (juce::jmax (outPeakL.load(), outPkL));
+    outPeakR.store (juce::jmax (outPeakR.load(), outPkR));
 }
 
 //==============================================================================
@@ -398,9 +383,9 @@ float SlewRateProcessor::evalStaticCurve (float x) const
     cp.hardness = pct (raw.hardness);
     const auto cc = sr::makeColour (cp);
 
-    const float w = sr::colour (x * sr::dbToGain (raw.inDrive->load()), cc) * autoGainLin.load();
-    const float m = (x + pct (raw.mix) * (w - x)) * sr::dbToGain (raw.outGain->load())
-                                                   * sr::dbToGain (raw.clipDrive->load());
+    const float d = x * sr::dbToGain (raw.inDrive->load());
+    const float w = (d + pct (raw.mix) * (sr::colour (d, cc) - d)) * autoGainLin.load();
+    const float m = w * sr::dbToGain (raw.outGain->load()) * sr::dbToGain (raw.clipDrive->load());
     const float c = sr::clipper (m, getCeilingGain(), pct (raw.softness));
     return raw.delta->load() > 0.5f ? c - x : c;
 }

@@ -68,7 +68,7 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     VisFifo visFifo;
     std::atomic<float> inPeak { 0.0f };      // linear, max since last read
-    std::atomic<float> outPeak { 0.0f };     // linear, max since last read
+    std::atomic<float> outPeakL { 0.0f }, outPeakR { 0.0f }; // linear, max since last read
     std::atomic<float> clipRatio { 1.0f };   // min output/input of the clipper since last read
     std::atomic<float> autoGainLin { 1.0f }; // current auto-gain compensation
 
@@ -93,7 +93,7 @@ private:
     int maxBlock = 512;
 
     juce::AudioBuffer<float> dryOs;
-    std::vector<float> visInMid;
+    std::vector<float> visInMid, visOutMid;
 
     std::array<sr::SlewLimiter, 2> slew;
     std::array<sr::DCBlocker, 2> dcBlock;
@@ -104,9 +104,6 @@ private:
     Smooth sDrive, sSlewAmt, sSlewAsym, sSlewKnee, sTop, sBottom, sLow, sPeak, sHard,
            sMix, sOut, sClipDrive, sCeiling, sSoft, sDelta, sBypass;
 
-    // Visual capture state
-    int visSamplesPerColumn = 240, visCount = 0;
-    VisColumn visCol;
 
     struct Raw
     {

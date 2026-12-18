@@ -1,6 +1,6 @@
 // Renders the Slew Rate editor to a PNG with some audio through it.
 // Used to check the interface without a DAW and to make docs/screenshot.png.
-//   SlewRateSnapshot <out.png> [scale]
+//   SlewRateSnapshot <out.png> [scale] [--audio] [--collapsed] [--zoom=<seconds>] [--buttons-on]
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <cstdio>
@@ -32,6 +32,10 @@ int main (int argc, char** argv)
     set (ParamIDs::clipDrive, 4.0f);
     set (ParamIDs::ceiling, -1.0f);
     set (ParamIDs::softness, 40.0f);
+    for (int a = 3; a < argc; ++a)
+        if (juce::String (argv[a]) == "--buttons-on") // show the lit top-bar buttons
+            for (auto* id : { ParamIDs::autoGain, ParamIDs::delta, ParamIDs::bypass })
+                set (id, 1.0f);
 
     const double fs = 48000.0;
     const int block = 256;
@@ -43,7 +47,9 @@ int main (int argc, char** argv)
     std::normal_distribution<float> noise (0.0f, 0.35f);
     juce::AudioBuffer<float> buf (2, block);
     juce::MidiBuffer midi;
-    const int total = (int) (fs * 2.4);
+    bool withAudio = false;
+    for (int a = 3; a < argc; ++a) withAudio = withAudio || juce::String (argv[a]) == "--audio";
+    const int total = withAudio ? (int) (fs * 2.4) : 0;
     for (int pos = 0; pos < total; pos += block)
     {
         for (int i = 0; i < block; ++i)
@@ -62,6 +68,13 @@ int main (int argc, char** argv)
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     editor->setSize (juce::roundToInt (1100 * scale), juce::roundToInt (640 * scale));
+    for (int a = 3; a < argc; ++a)
+        if (auto* e = dynamic_cast<SlewRateEditor*> (editor.get()))
+        {
+            const juce::String arg (argv[a]);
+            if (arg == "--collapsed")         e->setAllPanelsCollapsed (true);
+            if (arg.startsWith ("--zoom="))   e->setDisplayZoomSeconds (arg.fromFirstOccurrenceOf ("=", false, false).getDoubleValue());
+        }
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300); // lets the UI timer pull the data
 
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);

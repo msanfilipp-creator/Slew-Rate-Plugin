@@ -10,7 +10,7 @@ The slew stage is modelled on the SPEED control of the Dave Hill Europa 1 preamp
 
 ```
 Input Drive → Slew → Colour (Top, Bottom, Low Level, Peak/Hardness) → DC block
-            → Mix (with the time-aligned dry signal) → Output → Clip Drive → Clipper (Ceiling)
+            → Output → Clip Drive → Clipper (Ceiling)
 ```
 
 Everything from Input Drive to the clipper runs oversampled. The colour stages depend on level, like analog gear. Levels are voiced as if 0 dBFS = +18 dBu: a signal around −18 dBFS stays nearly clean, and the colour grows as it approaches 0 dBFS.
@@ -43,8 +43,8 @@ A 5 Hz DC blocker follows the colour stage to remove the offset that uneven Top 
 ### Output
 | Control | Range | What it does |
 |---|---|---|
-| **Mix** | 0–100% | Blends the processed signal with the dry input. The dry path goes through the same oversampling filters, so the blend has no comb filtering. |
-| **Output** | −24 to +24 dB | Level trim after the mix and before the clipper, so it can never push the signal past the ceiling. |
+| **Mix** (Colour) | 0–100% | Blends the colour stage with the slewed signal before it. Affects only the colour; slew and clipping stay fully on. |
+| **Output** | −24 to +24 dB | Level trim (vertical fader, 0 dB in the middle) after the colour stage and before the clipper, so it can never push the signal past the ceiling. |
 
 ### Clip (always the last stage)
 | Control | Range | What it does |
