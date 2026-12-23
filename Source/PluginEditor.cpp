@@ -79,6 +79,13 @@ SlewRateEditor::SlewRateEditor (SlewRateProcessor& p)
     deltaAtt    = std::make_unique<ButtonAtt> (p.apvts, ParamIDs::delta, deltaBtn);
     bypassAtt   = std::make_unique<ButtonAtt> (p.apvts, ParamIDs::bypass, bypassBtn);
 
+    // Clip panel switch
+    strictBtn.setTooltip ("On: nothing goes over the ceiling, but clipping adds more aliasing. "
+                          "Off: cleaner, but peaks can go a few dB over");
+    strictBtn.getProperties().set ("accent", (juce::int64) Palette::red.getARGB());
+    clipPanel.addAndMakeVisible (strictBtn);
+    strictAtt = std::make_unique<ButtonAtt> (p.apvts, ParamIDs::strictCeiling, strictBtn);
+
     setResizable (true, true);
     setResizeLimits (770, 448, 1980, 1152);
     if (auto* c = getConstrainer())
@@ -194,6 +201,7 @@ void SlewRateEditor::resized()
     clipDrive.setBounds (col (0));
     ceiling.setBounds   (col (1));
     softness.setBounds  (col (2));
+    strictBtn.setBounds (in (68, 166, 130, 28));
 
     // Top bar
     // Top bar, left to right (each box includes 5 px around the button for its glow).

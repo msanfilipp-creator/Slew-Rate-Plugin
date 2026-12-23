@@ -52,12 +52,13 @@ private:
 
     juce::ComboBox osBox;
     FreezeButton freezeBtn;
-    juce::ToggleButton autoGainBtn { "AUTO GAIN" }, deltaBtn { "DELTA" }, bypassBtn { "BYPASS" };
+    juce::ToggleButton autoGainBtn { "AUTO GAIN" }, deltaBtn { "DELTA" }, bypassBtn { "BYPASS" },
+                       strictBtn { "STRICT CEILING" };
 
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
     using ComboAtt  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
     std::unique_ptr<ComboAtt>  osAtt;
-    std::unique_ptr<ButtonAtt> autoGainAtt, deltaAtt, bypassAtt;
+    std::unique_ptr<ButtonAtt> autoGainAtt, deltaAtt, bypassAtt, strictAtt;
 
     Meter inMeter;
     OutputMeter outMeter;

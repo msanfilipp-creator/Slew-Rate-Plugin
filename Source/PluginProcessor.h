@@ -29,6 +29,7 @@ namespace ParamIDs
     inline constexpr auto autoGain     = "autoGain";
     inline constexpr auto delta        = "delta";
     inline constexpr auto bypass       = "bypass";
+    inline constexpr auto strictCeiling = "strictCeiling";
 }
 
 class SlewRateProcessor : public juce::AudioProcessor
@@ -113,6 +114,7 @@ private:
         std::atomic<float>* mix {};      std::atomic<float>* outGain {};    std::atomic<float>* clipDrive {};
         std::atomic<float>* ceiling {};  std::atomic<float>* softness {};   std::atomic<float>* oversampling {};
         std::atomic<float>* autoGain {}; std::atomic<float>* delta {};      std::atomic<float>* bypass {};
+        std::atomic<float>* strictCeiling {};
     } raw;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SlewRateProcessor)

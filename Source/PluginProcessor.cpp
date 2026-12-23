@@ -12,6 +12,26 @@ namespace
     juce::String pctText (float v) { return juce::String (juce::roundToInt (v)) + "%"; }
 
     float pct (std::atomic<float>* p) { return p->load() * 0.01f; }
+
+    // JUCE's maximum-quality FIR stages, except for a steeper filter on the last
+    // step back down to the session rate. Content just above Nyquist folds back
+    // there, so that is the only step where steepness matters.
+    std::unique_ptr<juce::dsp::Oversampling<float>> makeOversampler (int stages)
+    {
+        using Os = juce::dsp::Oversampling<float>;
+        auto os = std::make_unique<Os> ((size_t) 2);
+        if (stages > 0)
+        {
+            constexpr float finalWidth = 0.02f; // JUCE uses 0.06; costs 40 samples of latency
+            os->clearOversamplingStages();
+            for (int n = 0; n < stages; ++n)
+                os->addOversamplingStage (Os::filterHalfBandFIREquiripple,
+                                          n == 0 ? 0.05f : 0.10f, -90.0f + 10.0f * (float) n,
+                                          n == 0 ? finalWidth : 0.12f, -75.0f + 10.0f * (float) n);
+        }
+        os->setUsingIntegerLatency (true);
+        return os;
+    }
 }
 
 //==============================================================================
@@ -82,6 +102,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout SlewRateProcessor::createPar
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::delta, 1 }, "Delta", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::bypass, 1 }, "Bypass", false));
 
+    // Added after 0.1.0. The version hint of 2 keeps the Audio Unit's older parameters in place.
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ParamIDs::strictCeiling, 2 }, "Strict Ceiling", false));
+
     return { p.begin(), p.end() };
 }
 
@@ -111,6 +134,7 @@ SlewRateProcessor::SlewRateProcessor()
     raw.autoGain     = get (ParamIDs::autoGain);
     raw.delta        = get (ParamIDs::delta);
     raw.bypass       = get (ParamIDs::bypass);
+    raw.strictCeiling = get (ParamIDs::strictCeiling);
 }
 
 bool SlewRateProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -134,8 +158,7 @@ void SlewRateProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     for (size_t i = 0; i < oversamplers.size(); ++i)
     {
-        oversamplers[i] = std::make_unique<juce::dsp::Oversampling<float>> (
-            2, i, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+        oversamplers[i] = makeOversampler ((int) i);
         oversamplers[i]->initProcessing ((size_t) maxBlock);
     }
 
@@ -339,9 +362,10 @@ void SlewRateProcessor::processChunk (float* const* channels, int numCh, int n)
     os.processSamplesDown (block);
 
     // The down-sampling filter can ring a little above a hard-clipped peak.
-    // A final clamp at the base rate keeps the ceiling exact (skipped while
-    // bypassed or listening to Delta).
-    if (byp < 0.5f && deltaAmt < 0.5f)
+    // Strict Ceiling clamps it at the base rate, which keeps the ceiling exact but
+    // adds aliasing that oversampling can't remove, so it is optional (and skipped
+    // while bypassed or listening to Delta).
+    if (raw.strictCeiling->load() > 0.5f && byp < 0.5f && deltaAmt < 0.5f)
         for (int ch = 0; ch < numCh; ++ch)
             juce::FloatVectorOperations::clip (channels[ch], channels[ch], -ceil, ceil, n);
 

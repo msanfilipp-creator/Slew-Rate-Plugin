@@ -25,6 +25,40 @@ namespace
             prm->setValueNotifyingHost (normalised);
     }
 
+    // Level of one frequency in the last n samples of left, in dBFS (Hann window).
+    double levelAt (const std::vector<float>& x, double fs, double freq)
+    {
+        double re = 0.0, im = 0.0;
+        const double n = (double) x.size();
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const double w = 0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * (double) i / n);
+            const double ph = juce::MathConstants<double>::twoPi * freq * (double) i / fs;
+            re += w * x[i] * std::cos (ph);
+            im += w * x[i] * std::sin (ph);
+        }
+        return 20.0 * std::log10 (std::sqrt (re * re + im * im) * 4.0 / n + 1.0e-12);
+    }
+
+    // One second of the left output of a sine, after half a second of settling.
+    std::vector<float> capture (juce::AudioPluginInstance& p, double fs, int block, float amp, double freq)
+    {
+        juce::AudioBuffer<float> buf (2, block);
+        juce::MidiBuffer midi;
+        std::vector<float> out;
+        for (int pos = 0; (int) out.size() < (int) fs; pos += block)
+        {
+            for (int i = 0; i < block; ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                    buf.setSample (ch, i, amp * (float) std::sin (juce::MathConstants<double>::twoPi * freq * (pos + i) / fs));
+            p.processBlock (buf, midi);
+            if (pos > (int) (fs * 0.5))
+                for (int i = 0; i < block && (int) out.size() < (int) fs; ++i)
+                    out.push_back (buf.getSample (0, i));
+        }
+        return out;
+    }
+
     // Runs `seconds` of a sine through the plug-in; returns the output peak over
     // the last half second (earlier output is left out so smoothing can settle).
     float run (juce::AudioPluginInstance& p, double fs, int block, float amp, float freq, float seconds,
@@ -116,7 +150,51 @@ int main (int argc, char** argv)
     std::printf ("default: latency %d, max diff vs input %.6f\n", plugin->getLatencySamples(), diff);
     CHECK (diff < 0.003f, "defaults are not transparent");
 
-    // Ceiling holds with heavy clip drive at every oversampling factor
+    if (auto* strict = findParam (*plugin, "Strict Ceiling"))
+        CHECK (strict->getValue() < 0.5f, "Strict Ceiling should be off by default");
+
+    // Aliasing: a hard-clipped 5 kHz sine at 16x. Folded harmonics land at 3, 7, 13
+    // and 23 kHz. With Strict Ceiling off they must be far down.
+    setValue (*plugin, "Oversampling", 1.0f);
+    setValue (*plugin, "Clip Drive", 1.0f);
+    for (float strict : { 0.0f, 1.0f })
+    {
+        setValue (*plugin, "Strict Ceiling", strict);
+        const auto out = capture (*plugin, fs, block, 0.5f, 5001.0);
+        double worst = -200.0;
+        for (double f : { 2991.0, 7011.0, 12993.0, 22995.0 })
+            worst = juce::jmax (worst, levelAt (out, fs, f));
+        float peak = 0.0f;
+        for (float v : out) peak = juce::jmax (peak, std::abs (v));
+        std::printf ("strict %s: worst alias %.1f dBFS, peak %+.2f dB over ceiling\n", strict > 0.5f ? "on" : "off", worst,
+                     juce::Decibels::gainToDecibels (peak) + 0.3);
+        if (strict < 0.5f) CHECK (worst < -75.0, "aliasing too high with Strict Ceiling off");
+        else               CHECK (peak <= juce::Decibels::decibelsToGain (-0.3f) + 1.0e-5f, "Strict Ceiling exceeded");
+    }
+
+    // For information: how far clipped noise goes over the ceiling with the switch off.
+    setValue (*plugin, "Strict Ceiling", 0.0f);
+    for (float driveDb : { 6.0f, 12.0f, 24.0f })
+    {
+        setValue (*plugin, "Clip Drive", driveDb / 24.0f);
+        juce::Random rng (7);
+        juce::AudioBuffer<float> buf (2, block);
+        juce::MidiBuffer midi;
+        float peak = 0.0f;
+        for (int b = 0; b < 1000; ++b)
+        {
+            for (int i = 0; i < block; ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                    buf.setSample (ch, i, rng.nextFloat() - 0.5f);
+            plugin->processBlock (buf, midi);
+            if (b > 50) peak = juce::jmax (peak, buf.getMagnitude (0, block));
+        }
+        std::printf ("noise, clip drive +%.0f dB, strict off: peak %+.2f dB over ceiling\n", driveDb,
+                     juce::Decibels::gainToDecibels (peak) + 0.3);
+    }
+    setValue (*plugin, "Strict Ceiling", 1.0f);
+
+    // Ceiling holds with Strict Ceiling on and heavy clip drive at every oversampling factor
     int prevLatency = -1;
     for (int os = 0; os < 5; ++os)
     {

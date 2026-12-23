@@ -44,16 +44,17 @@ A 5 Hz DC blocker follows the colour stage to remove the offset that uneven Top 
 | Control | Range | What it does |
 |---|---|---|
 | **Mix** (Colour) | 0–100% | Blends the colour stage with the slewed signal before it. Affects only the colour; slew and clipping stay fully on. |
-| **Output** | −24 to +24 dB | Level trim (vertical fader, 0 dB in the middle) after the colour stage and before the clipper, so it can never push the signal past the ceiling. |
+| **Output** | −24 to +24 dB | Level trim (vertical fader, 0 dB in the middle) after the colour stage and before the clipper, so the clipper still catches whatever it raises. |
 
 ### Clip (always the last stage)
 | Control | Range | What it does |
 |---|---|---|
 | **Drive** | 0 to +24 dB | Pushes the signal into the clipper. |
-| **Ceiling** | −24 to 0 dBFS | The output never goes above this level. |
+| **Ceiling** | −24 to 0 dBFS | Where the clipper limits the signal. Peaks can come out slightly above it unless Strict Ceiling is on. |
+| **Strict Ceiling** | Off / On | **Off** (default): the clean setting. Clipped peaks can go over the ceiling: about 1 to 2 dB in moderate use, and up to 4.5 dB measured with white noise at full Clip Drive. Turn it on, or lower the ceiling, when nothing may go over 0 dBFS. **On**: nothing goes over the ceiling, but the extra clamp adds aliasing that oversampling can't remove. |
 | **Soft/Hard** | 0–100% | Where clipping starts. At 0% the signal is untouched until it hits the ceiling and is cut hard. As you raise it, the curve starts bending earlier, below the ceiling. At 100% the whole curve is a smooth tanh shape. The display draws this shape live. |
 
-After down-sampling, a final clamp at the base sample rate removes the small overshoot the oversampling filter can add, so the ceiling holds exactly.
+Down-sampling can make a clipped peak ring slightly above the ceiling. Strict Ceiling removes that with a final clamp at the session's sample rate. The last down-sampling filter is steeper than JUCE's standard one, so content just above the top of the spectrum doesn't fold back. It adds 40 samples of latency.
 
 ### Global
 | Control | What it does |
@@ -87,7 +88,7 @@ The plug-ins end up in `build/SlewRate_artefacts/Release/VST3/` and `build/SlewR
 
 ### Tests
 - `SlewRateDSPTests` checks the curves and the slew limiter: the clipper never exceeds the ceiling, the curves are monotonic, quiet signals pass the slew stage, and the asymmetry goes the right way.
-- `SlewRateHostTest` loads the built VST3 the way a DAW would. It checks that the defaults are transparent, that the ceiling holds and latency is correct at every oversampling factor, that a neutral Delta is silent, and that the state saves and restores.
+- `SlewRateHostTest` loads the built VST3 the way a DAW would. It checks that the defaults are transparent, that aliasing stays low with Strict Ceiling off, that the ceiling holds with it on and latency is correct at every oversampling factor, that a neutral Delta is silent, and that the state saves and restores.
 - `SlewRateSnapshot docs/screenshot.png` renders the interface to a PNG without a DAW.
 
 ## Downloads (GitHub Actions)
