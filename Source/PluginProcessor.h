@@ -99,6 +99,13 @@ private:
     std::array<sr::SlewLimiter, 2> slew;
     std::array<sr::DCBlocker, 2> dcBlock;
 
+    // From 4x up, slew, colour and clip are averaged between samples (see Shapers.h).
+    // That delays the wet signal, so it is topped up to a whole number of session-rate
+    // samples and the dry signal is delayed to match.
+    bool averaging = false;
+    std::array<sr::BetweenSampleShaper, 2> shaper;
+    std::array<sr::ShortDelay, 2> dryDelay, wetDelay;
+
     double envDry = 0.0, envWet = 0.0, agGain = 1.0, agEnvCoeff = 0.0, agGainCoeff = 0.0;
 
     using Smooth = juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>;

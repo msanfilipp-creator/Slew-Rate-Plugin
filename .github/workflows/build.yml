@@ -32,13 +32,9 @@ jobs:
           PLUGINVAL=pluginval.app/Contents/MacOS/pluginval
           "$PLUGINVAL" --strictness-level 5 --validate-in-process --skip-gui-tests --timeout-ms 300000 --validate "$VST3"
 
-      # macOS bundles are zipped with ditto so permissions and the code signature survive.
-      - name: Package
-        run: |
-          mkdir -p dist
-          cd build/SlewRate_artefacts/Release
-          ditto -c -k --keepParent "VST3/Slew Rate.vst3" "$GITHUB_WORKSPACE/dist/Slew-Rate-VST3-macOS.zip"
-          ditto -c -k --keepParent "AU/Slew Rate.component" "$GITHUB_WORKSPACE/dist/Slew-Rate-AU-macOS.zip"
+      # Signs last, zips, then unzips and checks the signatures. Fails if they are broken.
+      - name: Sign and package
+        run: Scripts/package.sh build dist
 
       - name: Upload VST3
         uses: actions/upload-artifact@v4

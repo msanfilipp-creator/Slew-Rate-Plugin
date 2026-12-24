@@ -13,21 +13,26 @@ namespace
 
     float pct (std::atomic<float>* p) { return p->load() * 0.01f; }
 
-    // JUCE's maximum-quality FIR stages, except for a steeper filter on the last
-    // step back down to the session rate. Content just above Nyquist folds back
-    // there, so that is the only step where steepness matters.
+    // FIR oversampling filters. The slew stage reacts to steepness, so it exaggerates any
+    // ultrasonic residue the up-sampling filters leave behind: 60 dB of rejection at the
+    // last step (JUCE's maximum quality) is not enough, and every step here gets about 110.
+    // After the first step the audio fills only a small part of the band, so the filters
+    // can be wide, which keeps them short.
+    // The last step down to the session rate is steeper than JUCE's, because content just
+    // above Nyquist folds back there. That adds 40 samples of latency.
     std::unique_ptr<juce::dsp::Oversampling<float>> makeOversampler (int stages)
     {
         using Os = juce::dsp::Oversampling<float>;
         auto os = std::make_unique<Os> ((size_t) 2);
         if (stages > 0)
         {
-            constexpr float finalWidth = 0.02f; // JUCE uses 0.06; costs 40 samples of latency
+            constexpr float up[]   = { 0.05f, 0.20f, 0.30f, 0.30f };
+            constexpr float down[] = { 0.02f, 0.20f, 0.30f, 0.30f };
             os->clearOversamplingStages();
             for (int n = 0; n < stages; ++n)
                 os->addOversamplingStage (Os::filterHalfBandFIREquiripple,
-                                          n == 0 ? 0.05f : 0.10f, -90.0f + 10.0f * (float) n,
-                                          n == 0 ? finalWidth : 0.12f, -75.0f + 10.0f * (float) n);
+                                          up[n],   n == 0 ? -100.0f : -110.0f,
+                                          down[n], n == 0 ? -80.0f  : -110.0f);
         }
         os->setUsingIntegerLatency (true);
         return os;
@@ -187,7 +192,20 @@ void SlewRateProcessor::switchOversampling (int index)
     agEnvCoeff  = 1.0 - std::exp (-1.0 / (0.4 * osRate));
     agGainCoeff = 1.0 - std::exp (-1.0 / (0.25 * osRate));
 
-    setLatencySamples (juce::roundToInt (oversamplers[(size_t) index]->getLatencyInSamples()));
+    // 2x is too low a rate for the averaging: it would dull the treble too much.
+    averaging = index >= 2;
+    int extraLatency = 0;
+    if (averaging)
+    {
+        const int factor = 1 << index;
+        const int needed = sr::SlewLimiter::averagedDelay + sr::BetweenSampleShaper::delay;
+        extraLatency = (needed + factor - 1) / factor;
+        for (auto& s : shaper)   s.prepare (juce::jmax (2, 32 / factor)); // 8, 4, 2 points at 4x, 8x, 16x
+        for (auto& d : dryDelay) d.prepare (extraLatency * factor);
+        for (auto& d : wetDelay) d.prepare (extraLatency * factor - needed);
+    }
+
+    setLatencySamples (juce::roundToInt (oversamplers[(size_t) index]->getLatencyInSamples()) + extraLatency);
     resetSmoothers (false);
 }
 
@@ -317,19 +335,63 @@ void SlewRateProcessor::processChunk (float* const* channels, int numCh, int n)
         deltaAmt = sDelta.getNextValue();
         byp      = sBypass.getNextValue();
 
-        // ---- wet chain: drive -> slew -> colour -> DC block
-        float wet[2] = { 0.0f, 0.0f };
+        // ---- wet chain: drive -> slew -> colour -> DC block -> output gain -> clip
+        float dry[2] = { 0.0f, 0.0f }, wet[2] = { 0.0f, 0.0f }, clipped[2] = { 0.0f, 0.0f };
         double pDry = 0.0, pWet = 0.0;
+
+        // Clipper, plus the meter reading of how much it takes off.
+        auto clip = [&] (float m)
+        {
+            const float c = sr::clipper (m, ceil, soft);
+            const float a = std::abs (m);
+            if (a > 1.0e-4f)
+                minRatio = juce::jmin (minRatio, std::abs (c) / a);
+            return c;
+        };
+        // Colour Mix blends colour with the slewed signal.
+        auto coloured = [&] (float w) { return w + mix * (sr::colour (w, cc) - w); };
+
         for (int ch = 0; ch < numCh; ++ch)
         {
+            const auto c = (size_t) ch;
             const float x = dryOs.getSample (ch, i);
-            float w = x * drive;
-            w = slew[(size_t) ch].process (w, sp);
-            w += mix * (sr::colour (w, cc) - w); // Colour Mix: blends colour with the slewed signal
-            w = dcBlock[(size_t) ch].process (w);
-            wet[ch] = w;
             pDry += (double) x * x;
-            pWet += (double) w * w;
+
+            if (averaging)
+            {
+                const float w = slew[c].processAveraged (x * drive, sp);
+                const float g = (float) agGain * outG * clipG;
+                const float dc = (float) dcBlock[c].offset();
+                float mean = 0.0f, power = 0.0f;
+                const float y = shaper[c].process (w, g, [&] (const auto& v, auto& out)
+                {
+                    // Local copies, so the compiler can see that they stay put in the loops.
+                    const size_t count = v.size();
+                    const float blend = mix, top = ceil, bend = soft, off = dc, gain = g;
+                    auto shaped = v, squares = v;
+                    sr::colour (shaped, cc);
+                    for (size_t j = 0; j < count; ++j) shaped[j] = v[j] + blend * (shaped[j] - v[j]);
+                    for (size_t j = 0; j < count; ++j)
+                    {
+                        const float level = shaped[j] - off;
+                        squares[j] = level * level;
+                        out[j] = sr::clipper (level * gain, top, bend) - v[j] * gain;
+                    }
+                    clip ((shaped[0] - dc) * g); // meter reading
+                    mean  = sr::BetweenSampleShaper::sum (shaped.data(), count) / (float) count;
+                    power = sr::BetweenSampleShaper::sum (squares.data(), count) / (float) count;
+                });
+                dcBlock[c].process (mean);
+                pWet += (double) power;
+                clipped[ch] = wetDelay[c].process (y);
+                dry[ch] = dryDelay[c].process (x);
+            }
+            else
+            {
+                wet[ch] = dcBlock[c].process (coloured (slew[c].process (x * drive, sp)));
+                pWet += (double) wet[ch] * wet[ch];
+                dry[ch] = x;
+            }
         }
 
         // ---- auto gain: slow loudness match of the wet chain to the dry input
@@ -341,18 +403,11 @@ void SlewRateProcessor::processChunk (float* const* channels, int numCh, int n)
                                      : agGain;
         agGain += agGainCoeff * (target - agGain);
 
-        // ---- output gain -> clip drive -> clipper (last) -> delta / bypass
+        // ---- delta / bypass
         for (int ch = 0; ch < numCh; ++ch)
         {
-            const float x = dryOs.getSample (ch, i);
-            const float w = wet[ch] * (float) agGain;
-            const float m = w * outG * clipG;
-            const float c = sr::clipper (m, ceil, soft);
-
-            const float a = std::abs (m);
-            if (a > 1.0e-4f)
-                minRatio = juce::jmin (minRatio, std::abs (c) / a);
-
+            const float x = dry[ch];
+            const float c = averaging ? clipped[ch] : clip (wet[ch] * (float) agGain * outG * clipG);
             float o = c + deltaAmt * ((c - x) - c);
             o += byp * (x - o);
             up.setSample (ch, i, o);

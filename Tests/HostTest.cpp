@@ -172,6 +172,63 @@ int main (int argc, char** argv)
         else               CHECK (peak <= juce::Decibels::decibelsToGain (-0.3f) + 1.0e-5f, "Strict Ceiling exceeded");
     }
 
+    // The slew stage alone, fully slow, at 16x: folded harmonics must stay far down.
+    setValue (*plugin, "Strict Ceiling", 0.0f);
+    setValue (*plugin, "Clip Drive", 0.0f);
+    setValue (*plugin, "Slew Amount", 1.0f);
+    {
+        const auto out = capture (*plugin, fs, block, 0.5f, 5001.0);
+        double worst = -200.0;
+        for (double f : { 693.0, 2847.0, 7155.0, 2991.0, 12993.0, 22995.0 })
+            worst = juce::jmax (worst, levelAt (out, fs, f));
+        std::printf ("slew fully slow: worst alias %.1f dBFS\n", worst);
+        CHECK (worst < -90.0, "aliasing too high in the slew stage");
+    }
+    // The same at 4x, where the averaging between samples does the work. (Plain 4x gave
+    // about -41 dB for the clipper and -59 dB for slew.)
+    setValue (*plugin, "Oversampling", 0.5f);
+    for (bool slewOn : { true, false })
+    {
+        setValue (*plugin, "Slew Amount", slewOn ? 1.0f : 0.0f);
+        setValue (*plugin, "Clip Drive", slewOn ? 0.0f : 1.0f);
+        const auto out = capture (*plugin, fs, block, 0.5f, 5001.0);
+        const double tone = levelAt (out, fs, 5001.0);
+        double worst = -200.0;
+        for (double f : { 3039.0, 6963.0, 13041.0, 16965.0, 23043.0 }) // where harmonics fold at 4x
+            worst = juce::jmax (worst, levelAt (out, fs, f) - tone);
+        std::printf ("4x %s: worst alias %.1f dB below the tone\n", slewOn ? "slew" : "clip", -worst);
+        CHECK (worst < -78.0, "aliasing too high at 4x");
+    }
+
+    // Changing controls and oversampling while playing stays finite and sensible.
+    {
+        juce::Random rng (3);
+        juce::AudioBuffer<float> buf (2, block);
+        juce::MidiBuffer midi;
+        float peak = 0.0f;
+        for (int b = 0; b < 1500; ++b)
+        {
+            for (auto* name : { "Slew Amount", "Slew Knee", "Rise/Fall", "Top", "Bottom", "Low Level", "Peak", "Hardness", "Softness", "Clip Drive" })
+                if (rng.nextInt (8) == 0) setValue (*plugin, name, rng.nextFloat());
+            if (b % 50 == 0) setValue (*plugin, "Oversampling", (float) rng.nextInt (5) / 4.0f);
+            for (int i = 0; i < block; ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                    buf.setSample (ch, i, 0.5f * (float) std::sin (0.05 * (b * block + i)));
+            plugin->processBlock (buf, midi);
+            for (int i = 0; i < block; ++i)
+                if (! std::isfinite (buf.getSample (0, i))) { CHECK (false, "non-finite while automating"); b = 1500; break; }
+            peak = juce::jmax (peak, buf.getMagnitude (0, block));
+        }
+        std::printf ("controls moving: peak %.3f\n", peak);
+        CHECK (peak < 1.5f, "level jumped while automating");
+        for (auto* name : { "Slew Amount", "Top", "Bottom", "Low Level", "Peak" }) setValue (*plugin, name, 0.0f);
+        for (auto* name : { "Slew Knee", "Rise/Fall", "Hardness" }) setValue (*plugin, name, 0.5f);
+        setValue (*plugin, "Softness", 0.25f);
+        setValue (*plugin, "Oversampling", 1.0f);
+    }
+    setValue (*plugin, "Slew Amount", 0.0f);
+    setValue (*plugin, "Clip Drive", 1.0f);
+
     // For information: how far clipped noise goes over the ceiling with the switch off.
     setValue (*plugin, "Strict Ceiling", 0.0f);
     for (float driveDb : { 6.0f, 12.0f, 24.0f })
@@ -226,6 +283,14 @@ int main (int argc, char** argv)
         setValue (*plugin, name, 0.0f);
     setValue (*plugin, "Ceiling", 1.0f);
     setValue (*plugin, "Delta", 1.0f);
+    for (int os = 2; os < 5; ++os)
+    {
+        setValue (*plugin, "Oversampling", (float) os / 4.0f);
+        const float hf = run (*plugin, fs, block, 0.25f, 15000.0f, 3.0f);
+        std::printf ("delta (neutral, 15 kHz, %dx): peak %.6f\n", 1 << os, hf);
+        CHECK (hf < 0.001f, "dry and wet are not lined up");
+    }
+    setValue (*plugin, "Oversampling", 0.5f);
     const float deltaPeak = run (*plugin, fs, block, 0.25f, 1000.0f, 3.0f); // lets auto-gain glide back to unity
     std::printf ("delta (neutral): peak %.6f\n", deltaPeak);
     CHECK (deltaPeak < 0.003f, "delta of a neutral setting is not silent");

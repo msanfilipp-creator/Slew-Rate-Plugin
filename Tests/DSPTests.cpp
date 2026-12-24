@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <random>
+#include <vector>
 
 static int failures = 0;
 #define CHECK(cond, ...) do { if (! (cond)) { ++failures; std::printf ("FAIL %s:%d  ", __FILE__, __LINE__); std::printf (__VA_ARGS__); std::printf ("\n"); } } while (0)
@@ -13,11 +14,27 @@ int main()
     std::mt19937 rng (1234);
     std::uniform_real_distribution<float> u01 (0.0f, 1.0f), big (-8.0f, 8.0f);
 
+    // The fast tanh matches the real one.
+    for (float x = -12.0f; x <= 12.0f; x += 0.0007f)
+        CHECK (std::abs ((double) fastTanh (x) - std::tanh ((double) x)) < 2.0e-7 * std::min (1.0, std::abs ((double) x) + 1.0e-3), "fastTanh is off at %f: %g", x, fastTanh (x) - std::tanh (x));
+
     // Neutral colour settings are a straight wire.
     {
         const auto c = makeColour ({});
         for (float x = -2.0f; x <= 2.0f; x += 0.01f)
             CHECK (std::abs (colour (x, c) - x) < 1.0e-6f, "neutral colour changed %f", x);
+    }
+
+    // The grouped version gives the same values as the single one.
+    for (int trial = 0; trial < 2000; ++trial)
+    {
+        const auto c = makeColour ({ u01 (rng), u01 (rng), u01 (rng), u01 (rng), u01 (rng) });
+        std::array<float, 8> in, out;
+        for (auto& v : in) v = big (rng);
+        out = in;
+        colour (out, c);
+        for (size_t k = 0; k < in.size(); ++k)
+            CHECK (std::abs (out[k] - colour (in[k], c)) < 1.0e-6f, "grouped colour differs at %f", in[k]);
     }
 
     // Colour curves are monotonic and finite for any settings.
@@ -86,7 +103,7 @@ int main()
             for (int i = 0; i < 2000; ++i)
             {
                 const float y = s.process (1.0f, lim); // a step
-                CHECK ((double) (y - prev) <= lim.riseStep * 1.0001, "slew limit exceeded");
+                CHECK ((double) (y - prev) <= lim.riseRate / fs * 1.0001, "slew limit exceeded");
                 CHECK (std::isfinite (y), "slew not finite");
                 prev = y;
             }
@@ -102,14 +119,89 @@ int main()
             CHECK (err < 0.0025, "quiet signal changed too much (knee %.1f): %f", knee, err);
         }
 
+        // A slewed 5 kHz sine must not fold back: everything below 24 kHz that is not a
+        // harmonic of the tone stays far below it, and the third harmonic is the same
+        // at every rate.
+        double thirdAt4x = 0.0;
+        for (int os : { 4, 8, 16 })
+            for (float knee : { 0.0f, 0.5f, 1.0f })
+            {
+                const int n = 4800 * os, k = 499; // 4990 Hz, whole cycles in n samples
+                const auto lim = makeSlew (1.0f, 0.0f, knee, 48000.0 * os);
+                s.reset();
+                std::vector<double> y;
+                for (int i = 0; i < 3 * n; ++i)
+                {
+                    const float out = s.process (0.5f * (float) std::sin (6.283185307179586 * (double) (((long long) i * k) % n) / n), lim);
+                    if (i >= 2 * n) y.push_back (out);
+                }
+                auto level = [&] (int bin)
+                {
+                    double re = 0.0, im = 0.0;
+                    const double c = std::cos (6.283185307179586 * bin / n), d = std::sin (6.283185307179586 * bin / n);
+                    double wr = 1.0, wi = 0.0;
+                    for (double v : y)
+                    {
+                        re += v * wr; im += v * wi;
+                        const double t = wr * c - wi * d; wi = wr * d + wi * c; wr = t;
+                    }
+                    return re * re + im * im;
+                };
+                double alias = 0.0;
+                for (int bin = 1; bin < 2400; ++bin)
+                    if (bin % k != 0) alias += level (bin);
+                const double one = level (k);
+                const double aliasDb = 10.0 * std::log10 (alias / one), third = 10.0 * std::log10 (level (3 * k) / one);
+                std::printf ("slew %2dx knee %.1f: aliasing %.1f dB, third harmonic %.2f dB\n", os, knee, aliasDb, third);
+                CHECK (aliasDb < (os == 4 ? -52.0 : -70.0), "slew aliasing too high");
+                if (os == 4) thirdAt4x = third; else if (knee == 1.0f) CHECK (std::abs (third - thirdAt4x) < 0.1, "slew sound depends on oversampling");
+            }
+
         // Asymmetry: slow rise means the rise step is smaller than the fall step.
         const auto asym = makeSlew (0.5f, -1.0f, 0.0f, fs);
-        CHECK (asym.riseStep < asym.fallStep, "asymmetry direction");
+        CHECK (asym.riseRate < asym.fallRate, "asymmetry direction");
 
         // Extreme inputs stay finite.
         const auto lim = makeSlew (1.0f, 0.3f, 0.2f, 44100.0);
         for (float x : { 1.0e6f, -1.0e6f, 0.0f, 1.0e-30f })
             CHECK (std::isfinite (s.process (x, lim)), "slew extreme");
+    }
+
+    // Averaging between samples (used from 4x up).
+    {
+        const double fs = 192000.0, twoPi = 6.283185307179586;
+        for (int points : { 2, 4, 8 })
+        {
+            // Nothing added: the signal comes back exactly, only later.
+            BetweenSampleShaper b;
+            b.prepare (points);
+            SlewLimiter s;
+            const auto off = makeSlew (0.0f, 0.0f, 0.5f, fs);
+            std::vector<float> in;
+            for (int i = 0; i < 1000; ++i)
+            {
+                in.push_back (big (rng));
+                const float a = b.process (in.back(), 1.0f, [] (const auto&, auto& out) { out.fill (0.0f); });
+                const float c = s.processAveraged (in.back(), off);
+                if (i >= BetweenSampleShaper::delay) CHECK (a == in[(size_t) (i - BetweenSampleShaper::delay)], "shaper changed a neutral signal");
+                if (i >= SlewLimiter::averagedDelay) CHECK (c == in[(size_t) (i - SlewLimiter::averagedDelay)], "slew changed a neutral signal");
+            }
+
+            // The averaging must not dull the treble: a curve that is just "half the level".
+            for (double f : { 100.0, 5000.0, 10000.0, 15000.0, 20000.0 })
+            {
+                b.reset();
+                double re = 0.0, im = 0.0;
+                for (int i = 0; i < 19200 + 1920; ++i)
+                {
+                    const double y = b.process ((float) std::sin (twoPi * f * i / fs), 1.0f, [] (const auto& v, auto& out) { for (size_t k = 0; k < v.size(); ++k) out[k] = -0.5f * v[k]; });
+                    if (i >= 1920) { re += y * std::sin (twoPi * f * (i - b.delay) / fs); im += y * std::cos (twoPi * f * (i - b.delay) / fs); }
+                }
+                const double db = 20.0 * std::log10 (std::sqrt (re * re + im * im) / 9600.0 / 0.5);
+                CHECK (std::abs (db) < 0.005, "averaging changed the level at %.0f Hz by %.4f dB", f, db);
+                CHECK (std::abs (im) < 1.0e-3 * std::abs (re), "averaging delay is wrong at %.0f Hz", f);
+            }
+        }
     }
 
     if (failures == 0)
