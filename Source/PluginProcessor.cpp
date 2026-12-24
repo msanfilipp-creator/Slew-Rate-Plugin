@@ -69,7 +69,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SlewRateProcessor::createPar
                                           NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
                                           Attr().withStringFromValueFunction ([] (float v, int)
                                           {
-                                              return v < 0.05f ? String ("Fast") : String (roundToInt (v));
+                                              return v < 0.05f ? String ("Off") : String (roundToInt (v));
                                           })));
     p.push_back (std::make_unique<Float> (ParameterID { ParamIDs::slewAsym, 1 }, "Rise/Fall",
                                           NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f,
@@ -98,7 +98,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SlewRateProcessor::createPar
                                           NormalisableRange<float> (-24.0f, 0.0f, 0.01f), -0.3f,
                                           Attr().withLabel ("dBFS").withStringFromValueFunction (
                                               [] (float v, int) { return String (std::abs (v) < 0.05f ? 0.0f : v, 1) + " dBFS"; })));
-    pctParam (ParamIDs::softness, "Softness", 25.0f);
+    pctParam (ParamIDs::softness, "Softness", 0.0f); // hard, so the defaults leave everything below the ceiling alone
 
     // Global
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::oversampling, 1 }, "Oversampling",
@@ -178,6 +178,12 @@ void SlewRateProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     currentOs = -1;
     switchOversampling (juce::jlimit (0, numOversamplingChoices - 1, (int) raw.oversampling->load()));
     resetSmoothers (true);
+
+    fadeLength = fadePos = juce::jmax (1, juce::roundToInt (sampleRate * 0.005));
+    muteLeft = 0;
+    leavingOs = false;
+    justPrepared = true;
+    guardAmount = 1.0f;
 }
 
 void SlewRateProcessor::switchOversampling (int index)
@@ -204,6 +210,10 @@ void SlewRateProcessor::switchOversampling (int index)
         for (auto& d : dryDelay) d.prepare (extraLatency * factor);
         for (auto& d : wetDelay) d.prepare (extraLatency * factor - needed);
     }
+
+    peakGuard.prepare (baseRate);
+    if (index > 0)
+        extraLatency += sr::PeakGuard::delay;
 
     setLatencySamples (juce::roundToInt (oversamplers[(size_t) index]->getLatencyInSamples()) + extraLatency);
     resetSmoothers (false);
@@ -261,23 +271,60 @@ void SlewRateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         return;
 
     const int wantOs = juce::jlimit (0, numOversamplingChoices - 1, (int) raw.oversampling->load());
-    if (wantOs != currentOs)
-        switchOversampling (wantOs);
-
     setSmootherTargets();
 
     const int n = buffer.getNumSamples();
-    for (int start = 0; start < n; start += maxBlock)
+    for (int start = 0; start < n;)
     {
-        const int len = juce::jmin (maxBlock, n - start);
+        // Nothing has played yet right after prepareToPlay, so no fade is needed there.
+        if (wantOs != currentOs && (justPrepared || fadePos == 0))
+        {
+            switchOversampling (wantOs);
+            muteLeft = justPrepared ? 0 : getLatencySamples();
+        }
+        leavingOs = wantOs != currentOs;
+
+        int len = juce::jmin (maxBlock, n - start);
+        if (leavingOs)         len = juce::jmin (len, fadePos);
+        else if (muteLeft > 0) len = juce::jmin (len, muteLeft);
+
         float* chans[2] = { buffer.getWritePointer (0, start),
                             numCh > 1 ? buffer.getWritePointer (1, start) : nullptr };
         processChunk (chans, numCh, len);
+        start += len;
+        justPrepared = false;
+    }
+}
+
+void SlewRateProcessor::applySwitchFade (float* const* channels, int numCh, int n)
+{
+    if (! leavingOs && muteLeft == 0 && fadePos == fadeLength)
+        return;
+
+    for (int i = 0; i < n; ++i)
+    {
+        if (leavingOs)                 fadePos = juce::jmax (0, fadePos - 1);
+        else if (muteLeft > 0)         --muteLeft;
+        else if (fadePos < fadeLength) ++fadePos;
+
+        const float t = (float) fadePos / (float) fadeLength;
+        const float gain = t * t * (3.0f - 2.0f * t);
+        for (int ch = 0; ch < numCh; ++ch)
+            channels[ch][i] *= gain;
     }
 }
 
 void SlewRateProcessor::processChunk (float* const* channels, int numCh, int n)
 {
+    // ---- one invalid sample (NaN or infinity) from another plug-in would stay in the
+    // filters for good, and an absurdly large one would overflow, so neither gets in.
+    for (int ch = 0; ch < numCh; ++ch)
+        for (int i = 0; i < n; ++i)
+        {
+            float& x = channels[ch][i];
+            x = std::isfinite (x) ? juce::jlimit (-1000.0f, 1000.0f, x) : 0.0f;
+        }
+
     // ---- input metering and capture for the display
     float inPk = 0.0f;
     for (int i = 0; i < n; ++i)
@@ -423,6 +470,24 @@ void SlewRateProcessor::processChunk (float* const* channels, int numCh, int n)
     if (raw.strictCeiling->load() > 0.5f && byp < 0.5f && deltaAmt < 0.5f)
         for (int ch = 0; ch < numCh; ++ch)
             juce::FloatVectorOperations::clip (channels[ch], channels[ch], -ceil, ceil, n);
+
+    // Without it, that ringing may pass the ceiling but never 0 dBFS. Bypass and Delta
+    // play as they are.
+    const float guardTarget = (1.0f - byp) * (1.0f - deltaAmt);
+    if (currentOs > 0)
+    {
+        const float step = (guardTarget - guardAmount) / (float) n;
+        for (int i = 0; i < n; ++i)
+        {
+            float frame[2] = { channels[0][i], numCh > 1 ? channels[1][i] : 0.0f };
+            peakGuard.process (frame, numCh, i == n - 1 ? guardTarget : guardAmount + step * (float) (i + 1));
+            for (int ch = 0; ch < numCh; ++ch)
+                channels[ch][i] = frame[ch];
+        }
+    }
+    guardAmount = guardTarget;
+
+    applySwitchFade (channels, numCh, n);
 
     clipRatio.store (juce::jmin (clipRatio.load(), minRatio));
     autoGainLin.store ((float) agGain);

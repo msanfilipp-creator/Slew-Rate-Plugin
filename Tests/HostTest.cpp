@@ -3,6 +3,7 @@
 // oversampling, Delta of a neutral setting is silent, and nothing blows up.
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <cstdio>
+#include <limits>
 
 static int failures = 0;
 #define CHECK(cond, msg) do { if (! (cond)) { ++failures; std::printf ("FAIL: %s\n", msg); } } while (0)
@@ -152,6 +153,106 @@ int main (int argc, char** argv)
 
     if (auto* strict = findParam (*plugin, "Strict Ceiling"))
         CHECK (strict->getValue() < 0.5f, "Strict Ceiling should be off by default");
+
+    if (auto* slew = findParam (*plugin, "Slew Amount"))
+        CHECK (slew->getValue() < 1.0e-6f && slew->getText (slew->getValue(), 64) == "Off", "Slew should be off by default");
+
+    // The defaults leave loud audio alone too, right up to the ceiling.
+    run (*plugin, fs, block, 0.95f, 1000.0f, 1.0f, &diff);
+    std::printf ("default at -0.4 dBFS: max diff vs input %.6f\n", diff);
+    CHECK (diff < 0.006f, "defaults change loud audio");
+
+    // One invalid sample must not leave the plug-in silent, stuck or invalid.
+    for (float os : { 0.0f, 0.25f, 0.5f, 1.0f })
+        for (float bad : { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 1.0e30f })
+        {
+            setValue (*plugin, "Oversampling", os);
+            setValue (*plugin, "Slew Amount", 0.5f);
+            setValue (*plugin, "Auto Gain", 1.0f);
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer midi;
+            buf.clear();
+            buf.setSample (0, 100, bad);
+            plugin->processBlock (buf, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < block; ++i)
+                    CHECK (std::isfinite (buf.getSample (ch, i)), "invalid sample got through");
+            setValue (*plugin, "Slew Amount", 0.0f);
+            setValue (*plugin, "Auto Gain", 0.0f);
+            run (*plugin, fs, block, 0.25f, 1000.0f, 6.0f, &diff);
+            CHECK (diff < 0.003f, "did not recover from an invalid sample");
+        }
+
+    // Strict Ceiling off, default ceiling, driven hard: still never above 0 dBFS.
+    for (float os : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f })
+        for (float driveDb : { 3.0f, 12.0f, 24.0f })
+        {
+            setValue (*plugin, "Oversampling", os);
+            setValue (*plugin, "Clip Drive", driveDb / 24.0f);
+            juce::Random rng (11);
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer midi;
+            float peak = 0.0f;
+            for (int b = 0; b < 200; ++b)
+            {
+                for (int i = 0; i < block; ++i)
+                    for (int ch = 0; ch < 2; ++ch)
+                        buf.setSample (ch, i, 1.8f * (rng.nextFloat() - 0.5f));
+                plugin->processBlock (buf, midi);
+                peak = juce::jmax (peak, buf.getMagnitude (0, block));
+            }
+            CHECK (peak <= 1.0f, "output passed 0 dBFS");
+            CHECK (peak > 0.9f, "output is too quiet");
+        }
+    setValue (*plugin, "Clip Drive", 0.0f);
+
+    // Holding peaks at 0 dBFS must not add aliasing. 4999 Hz lands differently on the samples
+    // in every cycle, which is the hard case.
+    setValue (*plugin, "Oversampling", 0.5f);
+    setValue (*plugin, "Clip Drive", 0.5f);
+    {
+        const auto out = capture (*plugin, fs, block, 0.5f, 4999.0);
+        const double tone = levelAt (out, fs, 4999.0);
+        double worst = -200.0;
+        for (int h = 5; h < 60; ++h)
+        {
+            double f = std::fmod (4999.0 * h, fs);
+            if (f > fs / 2) f = fs - f;
+            if (f < 20000.0) worst = juce::jmax (worst, levelAt (out, fs, f) - tone);
+        }
+        std::printf ("held at 0 dBFS: worst alias %.1f dB below the tone\n", -worst);
+        CHECK (worst < -80.0, "holding peaks at 0 dBFS adds aliasing");
+    }
+    setValue (*plugin, "Clip Drive", 0.0f);
+
+    // Changing oversampling while a low tone plays must not click. A click is a sudden
+    // bend: the tone's own is about 0.0001 per sample.
+    for (int size : { 32, 512 })
+    {
+        juce::AudioBuffer<float> buf (2, size);
+        juce::MidiBuffer midi;
+        float a = 0.0f, b = 0.0f, worst = 0.0f, endPeak = 0.0f;
+        const int perChange = 9600 / size, blocks = 10 * perChange;
+        for (int k = 0; k < blocks; ++k)
+        {
+            const float choices[] = { 0.5f, 0.75f, 0.0f, 1.0f, 0.25f };
+            setValue (*plugin, "Oversampling", choices[(k / perChange) % 5]);
+            for (int i = 0; i < size; ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                    buf.setSample (ch, i, 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 100.0 * (k * size + i) / fs));
+            plugin->processBlock (buf, midi);
+            for (int i = 0; i < size; ++i)
+            {
+                const float v = buf.getSample (0, i);
+                if (k * size > 4800) worst = juce::jmax (worst, std::abs (v - 2.0f * b + a));
+                a = b; b = v;
+            }
+            if (k >= blocks - perChange / 2) endPeak = juce::jmax (endPeak, buf.getMagnitude (0, size));
+        }
+        std::printf ("changing oversampling, block %d: sharpest bend %.5f, level after %.3f\n", size, worst, endPeak);
+        CHECK (worst < 0.002f, "changing oversampling clicks");
+        CHECK (endPeak > 0.49f, "no sound after changing oversampling");
+    }
 
     // Aliasing: a hard-clipped 5 kHz sine at 16x. Folded harmonics land at 3, 7, 13
     // and 23 kHz. With Strict Ceiling off they must be far down.
