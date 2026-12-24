@@ -2,27 +2,29 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-// Colours follow the "competition plate" palette (25 green, 45 blue,
-// 55 red, 35 amber on a charcoal platform), lifted a little so they read on
-// a dark background. Each section is a sheet of lightly tinted glass.
+// Dark, flat palette (approved Dec 2026): near-black base, muted section
+// colours, slate-blue input wave under a light output line.
 namespace Palette
 {
-    const juce::Colour bgTop      { 0xff222b31 };
-    const juce::Colour bgBottom   { 0xff151b1f };
-    const juce::Colour text       { 0xfff4f2ec };
-    const juce::Colour textMuted  { 0xffa9b3bb };
-    const juce::Colour neutral    { 0xffdfe4e8 }; // input / output glass
+    const juce::Colour bgTop      { 0xff13171c };
+    const juce::Colour bgBottom   { 0xff0d1014 };
+    const juce::Colour panel      { 0xff161a20 };
+    const juce::Colour text       { 0xffe4e6e9 };
+    const juce::Colour textMuted  { 0xff7c838d };
+    const juce::Colour neutral    { 0xffaab2bc }; // input / output controls
 
-    const juce::Colour green      { 0xff62b386 }; // Slew
-    const juce::Colour blue       { 0xff74a2cc }; // Colour
-    const juce::Colour red        { 0xffe0484a }; // Clip: a true red, apart from the orange input
-    const juce::Colour amber      { 0xffd2a953 };
+    const juce::Colour green      { 0xff4e9c93 }; // Slew (teal)
+    const juce::Colour blue       { 0xff7f88d1 }; // Colour (periwinkle)
+    const juce::Colour red        { 0xffd0504a }; // Clip
+    const juce::Colour amber      { 0xffc9a55a }; // meter only
+    const juce::Colour active     { 0xff5a8fd6 }; // Delta / Auto Gain / freeze when on
 
-    const juce::Colour display    { 0xff10151a };
-    const juce::Colour knobFace   { 0xff1e252b };
-    const juce::Colour curve      { 0xfff8f6f0 };
-    const juce::Colour waveIn     { 0xffe26223 }; // input: EZdrummer orange, contrasts with the blue output
-    const juce::Colour waveOut    { 0xff74a2cc };
+    const juce::Colour display    { 0xff0a0c0f };
+    const juce::Colour knobFace   { 0xff1c2028 };
+    const juce::Colour knobTrack  { 0xff2a2f38 };
+    const juce::Colour curve      { 0xffe4e6e9 };
+    const juce::Colour waveIn     { 0xff5b6e96 }; // input: slate blue fill
+    const juce::Colour waveOut    { 0xffdce2e8 }; // output: light line on top
 }
 
 inline juce::Font uiFont (float height, bool bold = false)
@@ -36,34 +38,27 @@ inline juce::Colour accentOf (const juce::Component& c, juce::Colour fallback = 
     return v.isVoid() ? fallback : juce::Colour ((juce::uint32) (juce::int64) v);
 }
 
-// Draws one glass panel: a translucent, slightly tinted sheet with a bright
-// top edge and a hairline border. tintAmount 0 gives clear glass.
+// Draws one panel: a flat, see-through dark sheet. The only outline is a
+// hairline along the top that fades to nothing down the sides.
 inline void drawGlass (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour tint, float tintAmount,
                        float radius, float scale)
 {
-    g.setColour (juce::Colours::black.withAlpha (0.22f));
-    g.fillRoundedRectangle (r.translated (0, 4.0f * scale).expanded (1.0f * scale), radius);
-
-    // Frosting: darkens what's behind so controls stay readable over the waveform.
-    g.setColour (Palette::bgBottom.withAlpha (0.55f));
+    juce::ignoreUnused (scale);
+    g.setColour (Palette::panel.withAlpha (0.88f));
     g.fillRoundedRectangle (r, radius);
+    if (tintAmount > 0.0f)
+    {
+        g.setColour (tint.withAlpha (tintAmount * 0.5f));
+        g.fillRoundedRectangle (r, radius);
+    }
 
-    const auto base = juce::Colours::white.interpolatedWith (tint, juce::jlimit (0.0f, 1.0f, tintAmount * 4.0f));
-    juce::ColourGradient fill (base.withAlpha (0.075f + tintAmount * 0.5f), 0, r.getY(),
-                               base.withAlpha (0.03f + tintAmount * 0.25f), 0, r.getBottom(), false);
-    g.setGradientFill (fill);
-    g.fillRoundedRectangle (r, radius);
-
-    // Sheen across the top third
-    juce::ColourGradient sheen (juce::Colours::white.withAlpha (0.07f), 0, r.getY(),
-                                juce::Colours::white.withAlpha (0.0f), 0, r.getY() + r.getHeight() * 0.35f, false);
-    g.setGradientFill (sheen);
-    g.fillRoundedRectangle (r, radius);
-
-    g.setColour (base.withAlpha (0.16f + tintAmount));
+    const float fade = juce::jmin (r.getHeight() * 0.5f, 90.0f * scale);
+    const auto edge = tintAmount > 0.0f ? tint.interpolatedWith (juce::Colours::white, 0.35f)
+                                        : juce::Colours::white;
+    juce::ColourGradient line (edge.withAlpha (0.30f), 0, r.getY(),
+                               edge.withAlpha (0.0f), 0, r.getY() + fade, false);
+    g.setGradientFill (line);
     g.drawRoundedRectangle (r.reduced (0.5f), radius, 1.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.22f));
-    g.drawHorizontalLine (juce::roundToInt (r.getY() + 1.0f), r.getX() + radius, r.getRight() - radius);
 }
 
 // Top-bar button body: slightly rounded corners like the panels. When on it
@@ -74,22 +69,22 @@ inline void drawBarButton (juce::Graphics& g, juce::Rectangle<float> r, bool on,
     const float rad = r.getHeight() * 0.24f;
     if (on)
     {
-        const float spread = r.getHeight() * 0.07f;
-        for (int i = 4; i >= 1; --i) // soft outer glow
+        const float spread = r.getHeight() * 0.06f;
+        for (int i = 3; i >= 1; --i) // soft outer glow
         {
-            g.setColour (accent.withAlpha (0.09f * (float) (5 - i)));
+            g.setColour (accent.withAlpha (0.07f * (float) (4 - i)));
             g.fillRoundedRectangle (r.expanded ((float) i * spread), rad + (float) i * spread);
         }
-        g.setColour (solid ? accent.withAlpha (0.9f) : accent.brighter (0.15f).withAlpha (0.55f));
+        g.setColour (solid ? accent.withAlpha (0.9f) : accent.withAlpha (0.45f));
         g.fillRoundedRectangle (r, rad);
-        g.setColour (accent.brighter (0.5f));
-        g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.2f);
+        g.setColour (accent.brighter (0.3f).withAlpha (0.8f));
+        g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.0f);
     }
     else
     {
-        g.setColour (juce::Colours::white.withAlpha (highlighted ? 0.08f : 0.05f));
+        g.setColour (juce::Colours::white.withAlpha (highlighted ? 0.07f : 0.04f));
         g.fillRoundedRectangle (r, rad);
-        g.setColour (juce::Colours::white.withAlpha (0.18f));
+        g.setColour (juce::Colours::white.withAlpha (0.10f));
         g.drawRoundedRectangle (r.reduced (0.5f), rad, 1.0f);
     }
 }
@@ -108,7 +103,7 @@ public:
     {
         auto r = getLocalBounds().toFloat().reduced ((float) getHeight() * 0.14f);
         const bool on = getToggleState();
-        drawBarButton (g, r, on, highlighted, Palette::blue);
+        drawBarButton (g, r, on, highlighted, Palette::active);
 
         const auto c = r.getCentre();
         const float h = r.getHeight() * 0.32f;
@@ -158,23 +153,18 @@ public:
             g.fillRect (cx - len, ty - 0.5f, len * 2.0f, 1.0f);
         }
 
-        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.setColour (Palette::knobTrack);
         g.fillRoundedRectangle (track, trackW * 0.5f);
 
         const float zeroY = (float) s.getPositionOfValue (0.0);
         auto fill = juce::Rectangle<float> (track.getX(), juce::jmin (zeroY, sliderPos), trackW, std::abs (sliderPos - zeroY));
-        g.setColour (accent.withAlpha (0.25f));
-        g.fillRoundedRectangle (fill.expanded (2.0f, 0), trackW);
         g.setColour (accent);
         g.fillRoundedRectangle (fill, trackW * 0.5f);
 
         auto handle = juce::Rectangle<float> (r.getWidth() * 0.62f, handleH).withCentre ({ cx, sliderPos });
-        g.setColour (juce::Colours::black.withAlpha (0.4f));
-        g.fillRoundedRectangle (handle.translated (0, 1.5f), handleH * 0.5f);
-        g.setGradientFill (juce::ColourGradient (Palette::knobFace.brighter (0.35f), 0, handle.getY(),
-                                                 Palette::knobFace, 0, handle.getBottom(), false));
+        g.setColour (Palette::knobTrack);
         g.fillRoundedRectangle (handle, handleH * 0.5f);
-        g.setColour (juce::Colours::white.withAlpha (0.25f));
+        g.setColour (juce::Colours::white.withAlpha (0.12f));
         g.drawRoundedRectangle (handle.reduced (0.5f), handleH * 0.5f, 1.0f);
         g.setColour (accent);
         g.fillRect (handle.getX() + handle.getWidth() * 0.25f, sliderPos - 0.75f, handle.getWidth() * 0.5f, 1.5f);
@@ -186,14 +176,16 @@ public:
         setColour (juce::ComboBox::arrowColourId, Palette::textMuted);
         setColour (juce::PopupMenu::backgroundColourId, Palette::bgTop);
         setColour (juce::PopupMenu::textColourId, Palette::text);
-        setColour (juce::PopupMenu::highlightedBackgroundColourId, Palette::blue.withAlpha (0.6f));
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, Palette::active.withAlpha (0.6f));
         setColour (juce::PopupMenu::highlightedTextColourId, Palette::text);
         setColour (juce::TooltipWindow::backgroundColourId, Palette::bgTop);
         setColour (juce::TooltipWindow::textColourId, Palette::text);
         setColour (juce::TooltipWindow::outlineColourId, Palette::textMuted.withAlpha (0.4f));
     }
 
-    // Flat, modern knob: dark face, thin track, coloured value arc, pointer.
+    // Flat knob: solid dark face with a thick ring around it. The ring is a
+    // dark track with the value arc in the section colour, and a short light
+    // pointer on the face. No gradients, no glow.
     void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
                            float startAngle, float endAngle, juce::Slider& slider) override
     {
@@ -203,51 +195,40 @@ public:
         const auto  accent = accentOf (slider);
         const bool  bipolar = (bool) slider.getProperties().getWithDefault ("bipolar", false);
 
-        const float arcW  = juce::jmax (2.0f, size * 0.05f);
-        const float arcR  = size * 0.5f - arcW;
-        const float faceR = arcR - arcW * 1.6f;
+        const float arcW  = juce::jmax (3.0f, size * 0.075f);
+        const float arcR  = size * 0.5f - arcW * 0.5f - 1.0f;
+        const float faceR = arcR - arcW * 0.5f - juce::jmax (1.5f, size * 0.025f);
         const float ang   = startAngle + pos * (endAngle - startAngle);
+        const auto  stroke = juce::PathStrokeType (arcW, juce::PathStrokeType::curved, juce::PathStrokeType::butt);
 
-        // Track
         juce::Path track;
         track.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, startAngle, endAngle, true);
-        g.setColour (juce::Colours::white.withAlpha (0.09f));
-        g.strokePath (track, juce::PathStrokeType (arcW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour (Palette::knobTrack);
+        g.strokePath (track, stroke);
 
-        // Value arc (from the start, or from the centre for bipolar controls)
         const float from = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
         if (std::abs (ang - from) > 0.01f)
         {
             juce::Path value;
             value.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, juce::jmin (from, ang), juce::jmax (from, ang), true);
-            g.setColour (accent.withAlpha (0.25f));
-            g.strokePath (value, juce::PathStrokeType (arcW * 2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             g.setColour (accent);
-            g.strokePath (value, juce::PathStrokeType (arcW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath (value, stroke);
         }
 
-        // Face
-        g.setColour (juce::Colours::black.withAlpha (0.35f));
-        g.fillEllipse (centre.x - faceR, centre.y - faceR + size * 0.025f, faceR * 2.0f, faceR * 2.0f);
-        juce::ColourGradient face (Palette::knobFace.brighter (0.25f), centre.x, centre.y - faceR,
-                                   Palette::knobFace.darker (0.35f), centre.x, centre.y + faceR, false);
-        g.setGradientFill (face);
+        g.setColour (Palette::knobFace);
         g.fillEllipse (centre.x - faceR, centre.y - faceR, faceR * 2.0f, faceR * 2.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.10f));
-        g.drawEllipse (centre.x - faceR, centre.y - faceR, faceR * 2.0f, faceR * 2.0f, 1.0f);
 
-        // Pointer
-        const auto p1 = centre.getPointOnCircumference (faceR * 0.42f, ang);
-        const auto p2 = centre.getPointOnCircumference (faceR * 0.86f, ang);
+        const auto p1 = centre.getPointOnCircumference (faceR * 0.45f, ang);
+        const auto p2 = centre.getPointOnCircumference (faceR * 0.85f, ang);
         g.setColour (Palette::text);
-        g.drawLine ({ p1, p2 }, juce::jmax (1.5f, size * 0.03f));
+        g.drawLine ({ p1, p2 }, juce::jmax (1.5f, size * 0.035f));
     }
 
     void drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bool highlighted, bool down) override
     {
         auto r = b.getLocalBounds().toFloat().reduced ((float) b.getHeight() * 0.14f); // room for the glow
         const bool on = b.getToggleState();
-        drawBarButton (g, r, on, highlighted, accentOf (b, Palette::blue), (bool) b.getProperties()["solid"]);
+        drawBarButton (g, r, on, highlighted, accentOf (b, Palette::active), (bool) b.getProperties()["solid"]);
 
         g.setColour (on || down ? Palette::text : Palette::textMuted);
         g.setFont (uiFont (r.getHeight() * 0.42f, true));
@@ -258,7 +239,7 @@ public:
     {
         const float w = (float) width, h = (float) height;
         auto r = juce::Rectangle<float> (0, 0, w, h).reduced (h * 0.14f);
-        drawBarButton (g, r, false, false, Palette::blue);
+        drawBarButton (g, r, false, false, Palette::active);
 
         juce::Path arrow;
         const float ax = w - h * 0.6f, ay = h * 0.5f, s = h * 0.12f;
