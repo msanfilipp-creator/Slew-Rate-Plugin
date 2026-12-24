@@ -211,19 +211,8 @@ void CurveDisplay::paint (juce::Graphics& g)
         g.reduceClipRegion (clip);
     }
 
-    g.setGradientFill (juce::ColourGradient (Palette::display.brighter (0.12f), 0, plot.getY(),
-                                             Palette::display, 0, plot.getBottom(), false));
+    g.setColour (Palette::display);
     g.fillRect (plot);
-
-    auto wash = [&] (juce::Colour c, float x, float y, float r, float alpha)
-    {
-        g.setGradientFill (juce::ColourGradient (c.withAlpha (alpha), x * s, y * s,
-                                                 c.withAlpha (0.0f), (x + r) * s, y * s, true));
-        g.fillRect (plot);
-    };
-    wash (Palette::blue,  560, 260, 620, 0.08f);
-    wash (Palette::green, 150, 600, 380, 0.08f);
-    wash (Palette::red,   950, 600, 380, 0.08f);
 
     // ---- grid: 0, -6, -12 dBFS (linear amplitude 1, .5, .25)
     for (float v : { 0.25f, 0.5f, 1.0f })
@@ -280,24 +269,19 @@ void CurveDisplay::paint (juce::Graphics& g)
             inLo[(size_t) c] = iLo; inHi[(size_t) c] = iHi; outLo[(size_t) c] = oLo; outHi[(size_t) c] = oHi;
         }
 
-        // Per column, the larger signal goes behind and the smaller in front, so
-        // both colours always show: the rim is the difference between them.
+        // Input: a filled slate-blue shape behind. Output: a lighter, see-through
+        // shape on top, so what the plug-in shaved off shows as the slate rim.
         const float dx = plot.getWidth() / (float) cols;
-        const auto inColour  = Palette::waveIn.withAlpha (0.85f);
-        const auto outColour = Palette::waveOut.withAlpha (0.85f);
         auto bar = [&] (int c, float lo, float hi, juce::Colour colour)
         {
             const float yTop = yOf (hi), yBottom = yOf (lo);
             g.setColour (colour);
             g.fillRect (plot.getX() + dx * (float) c, yTop, dx + 0.6f, juce::jmax (1.0f, yBottom - yTop));
         };
-        for (int c = 0; c < cols; ++c)
-        {
-            const auto i = (size_t) c;
-            const bool inBigger = (inHi[i] - inLo[i]) > (outHi[i] - outLo[i]);
-            if (inBigger) { bar (c, inLo[i], inHi[i], inColour);  bar (c, outLo[i], outHi[i], outColour); }
-            else          { bar (c, outLo[i], outHi[i], outColour); bar (c, inLo[i], inHi[i], inColour); }
-        }
+        const auto inColour  = Palette::waveIn.withAlpha (0.85f);
+        const auto outColour = Palette::waveOut.withAlpha (0.30f);
+        for (int c = 0; c < cols; ++c) bar (c, inLo[(size_t) c], inHi[(size_t) c], inColour);
+        for (int c = 0; c < cols; ++c) bar (c, outLo[(size_t) c], outHi[(size_t) c], outColour);
     }
 
     // ---- ceiling
@@ -320,8 +304,8 @@ void CurveDisplay::paint (juce::Graphics& g)
         if (k == 0) curve.startNewSubPath (xOf (x), yOf (y));
         else        curve.lineTo (xOf (x), yOf (y));
     }
-    g.setColour (juce::Colours::black.withAlpha (0.35f));
-    g.strokePath (curve, juce::PathStrokeType (7.0f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (Palette::display.withAlpha (0.6f));
+    g.strokePath (curve, juce::PathStrokeType (6.0f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour (Palette::curve);
     g.strokePath (curve, juce::PathStrokeType (2.4f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
@@ -339,7 +323,7 @@ void CurveDisplay::paint (juce::Graphics& g)
             if (std::abs (v) < 1.0e-3f) continue;
             const float r = 4.0f * s;
             const auto pt = juce::Point<float> (xOf (v), yOf (proc.evalStaticCurve (v)));
-            g.setColour (Palette::waveIn);
+            g.setColour (Palette::waveOut);
             g.drawEllipse (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f, 1.6f * s);
         }
     }
@@ -350,8 +334,11 @@ void CurveDisplay::paint (juce::Graphics& g)
         const auto pt = handlePos (h);
         const bool active = hover == h || dragging == h;
         const float r = (active ? 8.5f : 7.0f) * s;
-        g.setColour (Palette::blue.withAlpha (active ? 0.35f : 0.2f));
-        g.fillEllipse (pt.x - r * 2.0f, pt.y - r * 2.0f, r * 4.0f, r * 4.0f);
+        if (active)
+        {
+            g.setColour (Palette::blue.withAlpha (0.25f));
+            g.fillEllipse (pt.x - r * 1.8f, pt.y - r * 1.8f, r * 3.6f, r * 3.6f);
+        }
         g.setColour (Palette::blue);
         g.fillEllipse (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f);
         g.setColour (Palette::text);
@@ -380,7 +367,7 @@ void CurveDisplay::paint (juce::Graphics& g)
     }
 
     // ---- top bar shade so the controls read over the waveform
-    g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.45f), 0, plot.getY(),
+    g.setGradientFill (juce::ColourGradient (Palette::bgBottom.withAlpha (0.6f), 0, plot.getY(),
                                              juce::Colours::black.withAlpha (0.0f), 0, plot.getY() + 64.0f * s, false));
     g.fillRect (plot.withHeight (64.0f * s));
 
