@@ -25,7 +25,7 @@ Everything from Input Drive to the clipper runs oversampled. The colour stages d
 ### Slew
 | Control | Range | What it does |
 |---|---|---|
-| **Speed** (Slew Amount) | Fast, 0–100 | The maximum rate of change. **Fast** takes the stage out of the path. As you turn it up, big fast transients get rounded off: first only full-scale content near 40 kHz, and at 100 a full-scale 500 Hz sine is already being slowed. Quiet signals stay clean at every setting. The slew sounds the same at every oversampling setting. |
+| **Speed** (Slew Amount) | Off, 0–100 | The maximum rate of change. **Off** (default) takes the stage out of the path. As you turn it up, big fast transients get rounded off: first only full-scale content near 40 kHz, and at 100 a full-scale 500 Hz sine is already being slowed. Quiet signals stay clean at every setting. The slew sounds the same at every oversampling setting. |
 | **Rise/Fall** | Slow Rise 100 … Even … Slow Fall 100 | Slows only the rising or only the falling edges, by up to 4×, for asymmetric transient shaping. |
 | **Knee** | 0–100% | 0% is a hard digital rate limit (edgy, obvious). 100% is the soft bend of an op-amp running out of slew rate (smoother, more musical). |
 
@@ -50,18 +50,18 @@ A 5 Hz DC blocker follows the colour stage to remove the offset that uneven Top 
 | Control | Range | What it does |
 |---|---|---|
 | **Drive** | 0 to +24 dB | Pushes the signal into the clipper. |
-| **Ceiling** | −24 to 0 dBFS | Where the clipper limits the signal. Peaks can come out slightly above it unless Strict Ceiling is on. |
-| **Strict Ceiling** | Off / On | **Off** (default): the clean setting. Clipped peaks can go over the ceiling: about 1 to 2 dB in moderate use, and up to about 5.5 dB measured with white noise at full Clip Drive. Turn it on, or lower the ceiling, when nothing may go over 0 dBFS. **On**: nothing goes over the ceiling, but the extra clamp adds aliasing that oversampling can't remove. |
-| **Soft/Hard** | 0–100% | Where clipping starts. At 0% the signal is untouched until it hits the ceiling and is cut hard. As you raise it, the curve starts bending earlier, below the ceiling. At 100% the whole curve is a smooth tanh shape. The display draws this shape live. |
+| **Ceiling** | −24 to 0 dBFS | Where the clipper limits the signal. Peaks can come out slightly above it, but never above 0 dBFS, unless Strict Ceiling is on. |
+| **Strict Ceiling** | Off / On | **Off** (default): the clean setting. Clipped peaks can go over the ceiling: about 1 to 2 dB in moderate use, and up to about 5.5 dB with a low ceiling and heavy Clip Drive. They never pass 0 dBFS: a short look-ahead dips the level around any peak that would (not in Bypass or Delta). **On**: nothing goes over the ceiling, but the extra clamp adds aliasing that oversampling can't remove. |
+| **Soft/Hard** | 0–100% | Where clipping starts. At 0% (default) the signal is untouched until it hits the ceiling and is cut hard. As you raise it, the curve starts bending earlier, below the ceiling. At 100% the whole curve is a smooth tanh shape. The display draws this shape live. |
 
-Down-sampling can make a clipped peak ring slightly above the ceiling. Strict Ceiling removes that with a final clamp at the session's sample rate. The oversampling filters are stronger than JUCE's standard ones, so content just above the top of the spectrum doesn't fold back and the slew stage gets a clean signal. Latency is about 110 samples with oversampling on.
+Down-sampling can make a clipped peak ring slightly above the ceiling. Strict Ceiling removes that with a final clamp at the session's sample rate. The oversampling filters are stronger than JUCE's standard ones, so content just above the top of the spectrum doesn't fold back and the slew stage gets a clean signal. Latency is about 145 samples with oversampling on.
 
 From 4x up, the slew, colour and clip stages are also averaged over the time between samples. Harmonics too high for the oversampled rate mostly cancel there instead of folding back into the audio, which makes 4x about as clean as 16x would be without it. A small correction keeps the treble level.
 
 ### Global
 | Control | What it does |
 |---|---|
-| **Oversampling** | 1x, 2x, 4x (default), 8x or 16x. Higher settings mean less aliasing from the slew, colour and clip stages, at the cost of more CPU and a little more latency. Latency is reported to the host, so the DAW compensates for it. |
+| **Oversampling** | 1x, 2x, 4x (default), 8x or 16x. Higher settings mean less aliasing from the slew, colour and clip stages, at the cost of more CPU and a little more latency. Latency is reported to the host, so the DAW compensates for it. Changing it during playback mutes the sound for a few milliseconds instead of clicking. |
 | **Auto Gain** | Slowly matches the loudness of the processed signal to the input, so comparisons are fair. Clip Drive is not compensated. |
 | **Delta** | Plays only what the plug-in adds or removes (output minus the dry input). |
 | **Bypass** | Bypass that keeps the plug-in's latency, so the track stays in time. The DAW's bypass button uses it too. |
@@ -90,7 +90,7 @@ The plug-ins end up in `build/SlewRate_artefacts/Release/VST3/` and `build/SlewR
 
 ### Tests
 - `SlewRateDSPTests` checks the curves and the slew limiter: the clipper never exceeds the ceiling, the curves are monotonic, quiet signals pass the slew stage, slewing adds very little aliasing, the averaging between samples leaves neutral signals and treble alone, and the asymmetry goes the right way.
-- `SlewRateHostTest` loads the built VST3 the way a DAW would. It checks that the defaults are transparent, that aliasing stays low at 4x and 16x with Strict Ceiling off, that moving controls and switching oversampling during playback stays stable, that the ceiling holds with it on and latency is correct at every oversampling factor, that a neutral Delta is silent, and that the state saves and restores.
+- `SlewRateHostTest` loads the built VST3 the way a DAW would. It checks that Slew starts off, that the defaults are transparent up to the ceiling, that invalid samples from another plug-in do no lasting harm, that the output never passes 0 dBFS, that changing oversampling doesn't click, that aliasing stays low at 4x and 16x with Strict Ceiling off, that moving controls and switching oversampling during playback stays stable, that the ceiling holds with it on and latency is correct at every oversampling factor, that a neutral Delta is silent, and that the state saves and restores.
 - `SlewRateSnapshot docs/screenshot.png` renders the interface to a PNG without a DAW.
 
 ## Downloads (GitHub Actions)

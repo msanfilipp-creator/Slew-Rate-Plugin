@@ -204,6 +204,37 @@ int main()
         }
     }
 
+    // The peak guard only delays quiet audio, holds loud peaks at 0 dBFS, and does nothing when faded out.
+    {
+        PeakGuard quiet, loud, off;
+        std::vector<float> in;
+        for (int i = 0; i < 20000; ++i)
+        {
+            in.push_back (big (rng) / 8.0f);
+            float a[2] = { in.back(), -in.back() };
+            quiet.process (a, 2, 1.0f);
+            float b[2] = { in.back() * 1.9f, 0.5f * in.back() };
+            loud.process (b, 2, 1.0f);
+            float c[1] = { in.back() * 3.0f };
+            off.process (c, 1, 0.0f);
+            if (i < PeakGuard::delay) continue;
+            const float was = in[(size_t) (i - PeakGuard::delay)];
+            CHECK (a[0] == was && a[1] == -was, "peak guard changed quiet audio");
+            CHECK (std::abs (b[0]) <= 1.0f && std::abs (b[1]) <= std::abs (0.5f * was) + 1.0e-6f, "peak guard let a peak through");
+            CHECK (c[0] == was * 3.0f, "peak guard was not off");
+        }
+
+        // A lone peak lands at 0 dBFS, not below it, and without help from the safety clamp.
+        PeakGuard one;
+        for (int i = 0; i < 60000; ++i)
+        {
+            float x[1] = { i >= 100 && i < 103 ? 1.5f : 0.5f };
+            one.process (x, 1, 0.99999f);
+            if (i == 101 + PeakGuard::delay) CHECK (std::abs (x[0] - 1.0f) < 1.0e-4f, "peak guard gain is wrong: %f", x[0]);
+            if (i > 48000) CHECK (x[0] == 0.5f, "peak guard did not let go");
+        }
+    }
+
     if (failures == 0)
         std::printf ("All DSP tests passed\n");
     return failures == 0 ? 0 : 1;

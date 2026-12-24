@@ -106,12 +106,22 @@ private:
     std::array<sr::BetweenSampleShaper, 2> shaper;
     std::array<sr::ShortDelay, 2> dryDelay, wetDelay;
 
+    // Holds peaks at 0 dBFS after down-sampling (not needed at 1x, which can't overshoot).
+    sr::PeakGuard peakGuard;
+    float guardAmount = 1.0f;
+
+    // Changing oversampling restarts the filters, so the output fades out before the
+    // change, stays silent until the new filters have filled, and fades back in.
+    void applySwitchFade (float* const* channels, int numChannels, int numSamples);
+    int fadeLength = 1, fadePos = 1;  // fadePos == fadeLength: full level
+    int muteLeft = 0;
+    bool leavingOs = false, justPrepared = true;
+
     double envDry = 0.0, envWet = 0.0, agGain = 1.0, agEnvCoeff = 0.0, agGainCoeff = 0.0;
 
     using Smooth = juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>;
     Smooth sDrive, sSlewAmt, sSlewAsym, sSlewKnee, sTop, sBottom, sLow, sPeak, sHard,
            sMix, sOut, sClipDrive, sCeiling, sSoft, sDelta, sBypass;
-
 
     struct Raw
     {

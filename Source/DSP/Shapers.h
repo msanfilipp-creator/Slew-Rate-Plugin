@@ -149,7 +149,7 @@ constexpr double kSlewFastHz = 40000.0;     // amount ~0: a full-scale 40 kHz si
 constexpr double kSlewSlowHz = 500.0;       // amount 1: a full-scale 500 Hz sine is limited
 constexpr double kSlewCatchUp = 192000.0;   // w: how fast a remaining error is closed, per second
 
-// amount 0..1 (0 = "Fast", out of the path), asym -1..1 (<0 slower rise,
+// amount 0..1 (0 = off, out of the path), asym -1..1 (<0 slower rise,
 // >0 slower fall), knee 0..1 (0 hard, 1 soft), sampleRate = processing rate.
 inline SlewParams makeSlew (float amount, float asym, float knee, double sampleRate) noexcept
 {
@@ -546,6 +546,97 @@ public:
 private:
     std::array<float, 32> data {};
     size_t length = 0, pos = 0;
+};
+
+//==============================================================================
+// Keeps peaks at or below 0 dBFS after down-sampling. It looks ahead and dips the level
+// smoothly before each peak instead of cutting it, then holds and recovers slowly. A steady
+// sound gets a steady level that way, so the guard adds very little aliasing.
+// Anything that stays below 0 dBFS passes unchanged, `delay` samples late.
+class PeakGuard
+{
+public:
+    static constexpr int delay = 32;
+
+    PeakGuard()
+    {
+        double sum = 0.0;
+        for (size_t k = 0; k < length; ++k)
+            sum += weight[k] = 0.5 - 0.5 * std::cos (6.283185307179586 * (double) (k + 1) / (double) (length + 1));
+        for (auto& w : weight) w /= sum;
+        prepare (48000.0);
+    }
+
+    void prepare (double sampleRate) noexcept
+    {
+        holdLength = (int) (0.02 * sampleRate);
+        recovery = 1.0 - std::exp (-1.0 / (0.06 * sampleRate));
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        for (auto& c : held) c.fill (0.0f);
+        needed.fill (1.0f);
+        lowest.fill (1.0f);
+        pos = 0;
+        envelope = 1.0;
+        holdLeft = active = 0;
+    }
+
+    // One sample per channel, in place. amount 0..1 fades the guard out (0 = only the delay).
+    void process (float* samples, int numChannels, float amount) noexcept
+    {
+        float peak = 0.0f;
+        for (int ch = 0; ch < numChannels; ++ch)
+            peak = std::max (peak, std::abs (samples[ch]));
+
+        needed[pos] = peak > 1.0f ? 1.0f / peak : 1.0f;
+        if (peak > 1.0f || envelope < 1.0) active = 2 * (int) length; // until it has left both windows
+        else if (active > 0) --active;
+
+        // The lowest gain needed in the window (held, then recovering), then a weighted average
+        // of that. The peak is inside every window the average covers, so the result is low
+        // enough when it comes out.
+        float gain = 1.0f;
+        lowest[pos] = 1.0f;
+        if (active > 0)
+        {
+            const double low = *std::min_element (needed.begin(), needed.end());
+            if (low <= envelope && low < 1.0) { envelope = low; holdLeft = holdLength; }
+            else if (holdLeft > 0)             --holdLeft;
+            else
+            {
+                envelope = std::min (low, envelope + recovery * (1.0 - envelope));
+                if (envelope > 0.99999) envelope = 1.0;
+            }
+            lowest[pos] = (float) envelope;
+
+            double g = 0.0;
+            for (size_t k = 0; k < length; ++k)
+                g += weight[k] * lowest[(pos + length - k) % length];
+            gain = 1.0f + amount * ((float) g - 1.0f);
+        }
+
+        const size_t oldest = (pos + 1) % length;
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            auto& h = held[(size_t) ch];
+            h[pos] = samples[ch];
+            samples[ch] = h[oldest] * gain;
+            if (amount >= 1.0f) samples[ch] = std::clamp (samples[ch], -1.0f, 1.0f); // rounding only
+        }
+        pos = oldest;
+    }
+
+private:
+    static constexpr size_t length = (size_t) delay + 1;
+    std::array<double, length> weight {};
+    std::array<std::array<float, length>, 2> held {};
+    std::array<float, length> needed {}, lowest {};
+    size_t pos = 0;
+    double envelope = 1.0, recovery = 0.0; // float would stall just short of 1
+    int holdLength = 0, holdLeft = 0, active = 0;
 };
 
 } // namespace sr

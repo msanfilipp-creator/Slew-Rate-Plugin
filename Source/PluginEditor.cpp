@@ -81,7 +81,7 @@ SlewRateEditor::SlewRateEditor (SlewRateProcessor& p)
 
     // Clip panel switch
     strictBtn.setTooltip ("On: nothing goes over the ceiling, but clipping adds more aliasing. "
-                          "Off: cleaner, but peaks can go a few dB over");
+                          "Off: cleaner, but peaks can go over the ceiling, up to 0 dBFS");
     strictBtn.getProperties().set ("accent", (juce::int64) Palette::red.getARGB());
     clipPanel.addAndMakeVisible (strictBtn);
     strictAtt = std::make_unique<ButtonAtt> (p.apvts, ParamIDs::strictCeiling, strictBtn);
